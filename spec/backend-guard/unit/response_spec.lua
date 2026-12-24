@@ -1,5 +1,5 @@
 local T = require "t"
-local response = require "kong.traffic.response"
+local response = require "kong.plugins.backend-guard.response"
 local it, eq = T.it, T.eq
 local function call(kind, retry, r)
   local got

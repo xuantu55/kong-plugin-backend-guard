@@ -1,5 +1,5 @@
 local T = require "t"
-local metrics = require "kong.traffic.metrics"
+local metrics = require "kong.plugins.backend-guard.metrics"
 local it, eq = T.it, T.eq
 local d = ngx.shared.guard
 local function fake()

@@ -1,6 +1,6 @@
--- kong.traffic.redis against real servers. usage: redis_spec.lua <standalone> <password-protected> <cluster seed> <dead host>
+-- kong.plugins.backend-guard.redis against real servers. usage: redis_spec.lua <standalone> <password-protected> <cluster seed> <dead host>
 local T = require "t"
-local redis = require "kong.traffic.redis"
+local redis = require "kong.plugins.backend-guard.redis"
 local it, eq = T.it, T.eq
 local plain, locked, seed, dead = unpack(arg)
 -- INCR shows how many times each command really ran.

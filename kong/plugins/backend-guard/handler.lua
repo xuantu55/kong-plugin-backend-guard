@@ -3,9 +3,9 @@ local slots_mod = require "kong.plugins.backend-guard.slots"
 local lease = require "kong.plugins.backend-guard.lease"
 local sync_mod = require "kong.plugins.backend-guard.sync"
 local script = require "kong.plugins.backend-guard.script"
-local metrics_mod = require "kong.traffic.metrics"
-local redis = require "kong.traffic.redis"
-local response = require "kong.traffic.response"
+local metrics_mod = require "kong.plugins.backend-guard.metrics"
+local redis = require "kong.plugins.backend-guard.redis"
+local response = require "kong.plugins.backend-guard.response"
 local proc = require "kong.plugins.backend-guard.proc"
 local random = require "resty.random"
 local to_hex = require("resty.string").to_hex
@@ -19,7 +19,7 @@ local RECLAIM_EVERY = 5
 local STALE_AFTER = 3
 local JOBS_WAIT = 5      -- s an exiting worker waits for its batches in flight
 
-local Guard = { PRIORITY = 880, VERSION = "0.1.1" }
+local Guard = { PRIORITY = 880, VERSION = "0.1.2" }
 
 -- State of this worker.
 local W = { bad = {}, at = {} }

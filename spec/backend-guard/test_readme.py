@@ -13,7 +13,7 @@ if len(set(fields)) < 18:
     bad.append(f"the test found only {sorted(set(fields))} in schema.lua")
 bad += [f"config field `{f}` is missing" for f in sorted(set(fields)) if f"`{f}`" not in text and f"`redis.{f}`" not in text]
 
-names = re.findall(r'self\._prefix \.\. "(_\w+)"', (ROOT / "kong/traffic/metrics.lua").read_text())
+names = re.findall(r'self\._prefix \.\. "(_\w+)"', (P / "metrics.lua").read_text())
 if len(names) < 15:
     bad.append(f"the test found only {len(names)} metrics")
 bad += [f"metric kong_backend_guard{n} is missing" for n in names if f"`kong_backend_guard{n}`" not in text]
@@ -29,9 +29,10 @@ if len(blocks) < 2:
 snippets = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.S) if b.startswith("redis:")]
 modes = {m for b in blocks + snippets for m in re.findall(r"mode: (\w+)", b)}
 bad += [f"no yaml example for redis mode {m}" for m in ("standalone", "sentinel", "cluster") if m not in modes]
-# A copy install needs both source directories.
-install = text.split("## Install")[1].split("\n## ")[0]
-bad += [f"Install does not name {d}" for d in ("kong/plugins/backend-guard/", "kong/traffic/") if d not in install]
+# A copy install needs one directory: all Lua code of the plugin is in it.
+if "kong/plugins/backend-guard/" not in text.split("## Install")[1].split("\n## ")[0]:
+    bad.append("Install does not name kong/plugins/backend-guard/")
+bad += [f"{f.relative_to(ROOT)} is outside the plugin directory" for f in sorted((ROOT / "kong").rglob("*.lua")) if P not in f.parents]
 
 HEAD = """_format_version: "3.0"
 plugins:

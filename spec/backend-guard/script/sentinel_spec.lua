@@ -1,8 +1,8 @@
--- kong.traffic.redis against real Sentinels. usage: sentinel_spec.lua <sentinel> <sentinel> <sentinel> <dead host>
+-- kong.plugins.backend-guard.redis against real Sentinels. usage: sentinel_spec.lua <sentinel> <sentinel> <sentinel> <dead host>
 -- The last cases fail over the primary, so order matters.
 local T = require "t"
 local R = require "resty.redis"
-local redis = require "kong.traffic.redis"
+local redis = require "kong.plugins.backend-guard.redis"
 local it, eq = T.it, T.eq
 local s1, s2, s3, dead = unpack(arg)
 local SRC = "local n = redis.call('INCR', KEYS[1]) return {n, ARGV[1]}"
@@ -168,6 +168,9 @@ it("crash of the primary: batches work again on another one", function()
   local c, old = conf(), primary(); eq(failure(send(c, "crash")), nil)
   cli(old, 6379, "test-only"):shutdown("nosave")
   eq(type(failure(send(c, "crash"))), "string")
-  local t = recover(c, "crash"); eq(primary() ~= old, true); eq(t < 20, true); print(("     works again after %.1f s"):format(t))
+  local t = recover(c, "crash"); eq(t < 20, true)
+  -- The batch may have asked another sentinel: the one that primary() asks can learn of the failover a little later.
+  for _ = 1, 100 do if primary() ~= old then break end; ngx.sleep(0.1) end
+  eq(primary() ~= old, true, "failover happened"); print(("     works again after %.1f s"):format(t))
 end)
 T.done()

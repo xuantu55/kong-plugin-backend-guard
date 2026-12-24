@@ -12,7 +12,7 @@ Kong plugin that keeps concurrent requests Kong sends to a backend near a config
 
 ## Install
 
-1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.1-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy both `kong/plugins/backend-guard/` and `kong/traffic/`.
+1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.2-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/backend-guard/`; it holds all the Lua code of the plugin.
 2. Enable it:
 
    ```bash

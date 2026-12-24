@@ -6,7 +6,7 @@ local slots_mod = require "kong.plugins.backend-guard.slots"
 local lease = require "kong.plugins.backend-guard.lease"
 local sync_mod = require "kong.plugins.backend-guard.sync"
 local script = require "kong.plugins.backend-guard.script"
-local redis = require "kong.traffic.redis"
+local redis = require "kong.plugins.backend-guard.redis"
 
 local node, host, start, seconds, path, count = arg[1], arg[2], tonumber(arg[3]), tonumber(arg[4]), arg[5], tonumber(arg[6])
 local WARM = 5
