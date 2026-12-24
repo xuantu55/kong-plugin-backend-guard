@@ -1,0 +1,11 @@
+kong-plugin-backend-guard
+Copyright 2026 xuantu55
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes software developed by Kong Inc.:
+
+  kong-redis-cluster 1.8.0 (https://github.com/Kong/resty-redis-cluster),
+  Apache License 2.0, copyright Kong Inc. and its contributors. An unchanged
+  copy is under spec/backend-guard/vendor/, with its license, for the tests
+  only. It is not part of the installed plugin.
