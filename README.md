@@ -18,14 +18,21 @@ server sends in place of a rockspec; see the
 [LuaRocks incident report](https://luarocks.org/security-incident-september-2026). The `kong:3.9.1`
 image has 3.11.1, the `kong:3.9.5` image has 3.12.2.
 
-From a checkout of this repository, on a machine or image that has Kong:
+On a machine or image that has Kong, as a user that may write to its LuaRocks tree (`root` in the Kong
+images):
 
 ```sh
-luarocks make kong-plugin-backend-guard-0.1.0-1.rockspec
+luarocks install kong-plugin-backend-guard
 ```
 
-This also installs `kong-redis-cluster` 1.8.0 from luarocks.org. The official Kong images have
-neither `curl` nor `wget`, which LuaRocks needs to download it: install one of them first.
+Or, from a checkout of this repository:
+
+```sh
+luarocks make kong-plugin-backend-guard-0.1.1-1.rockspec
+```
+
+Both also install `kong-redis-cluster` 1.8.0 from luarocks.org. The official Kong images have
+neither `curl` nor `wget`, which LuaRocks needs to download: install one of them first.
 
 Then enable the plugin and give it its shared dictionary:
 
@@ -59,6 +66,11 @@ KONG_VERSION=3.9.5 pongo run ./spec/backend-guard/pongo
 `spec/backend-guard/vendor` holds an unchanged copy of
 [kong-redis-cluster](https://github.com/Kong/resty-redis-cluster) for the tests, with its license.
 It is not part of the installed plugin.
+
+## Changes and security
+
+See the [changelog](CHANGELOG.md). Report a vulnerability as the [security policy](SECURITY.md) says, not in
+a public issue.
 
 ## License
 

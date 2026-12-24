@@ -19,7 +19,7 @@ local RECLAIM_EVERY = 5
 local STALE_AFTER = 3
 local JOBS_WAIT = 5      -- s an exiting worker waits for its batches in flight
 
-local Guard = { PRIORITY = 880, VERSION = "0.1.0" }
+local Guard = { PRIORITY = 880, VERSION = "0.1.1" }
 
 -- State of this worker.
 local W = { bad = {}, at = {} }
