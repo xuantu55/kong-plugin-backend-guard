@@ -95,10 +95,21 @@ function _M.report(dict, pool, now)
   put(dict, pool, "demand", demand)
   put(dict, pool, "sent_at", now)
 
+  local need = inflight + ceil(wait * w)
+  -- A client that was refused comes back when its Retry-After is over. What its refusal added to demand has
+  -- faded long before that, and with it the slot. So until then it counts like one that waits here. Once a
+  -- request got in, that may have been the client: then it is only demand, behind the need of other nodes.
+  if num(dict, pool, "back") > now then
+    -- Read after `in`: a request that `in` counts must not be taken for one that is still to come.
+    local more, came = min(inflight + 1, pool.limit), 0
+    for i = 1, dict:get("wk:n") or 0 do came = max(came, num(dict, pool, "came" .. i)) end
+    if num(dict, pool, "rejected") > came then need = max(need, more) else demand = max(demand, more) end
+  end
+
   return {
     held = max(lease, inflight),
     own = _M.effective(dict, pool, now),
-    need = inflight + ceil(wait * w),
+    need = need,
     demand = demand,
     seq = seq,
   }

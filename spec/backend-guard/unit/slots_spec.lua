@@ -1,5 +1,6 @@
 local T = require "t"
 local slots = require "kong.plugins.backend-guard.slots"
+local lease = require "kong.plugins.backend-guard.lease"
 local it, eq = T.it, T.eq
 local d = ngx.shared.guard
 local now = 1000
@@ -44,6 +45,36 @@ it("waiting room is bounded by hold_max", function()
   eq(s:wait_enter("P", 2), true); eq(s:wait_enter("P", 2), true); eq(s:wait_enter("P", 2), false); eq(get("wait"), 2)
   s:wait_leave("P"); eq(get("wait"), 1); eq(get("w1:wait"), 1)
 end)
+it("reject remembers the latest time at which a refused client comes back", function()
+  reset(); local s = fresh(); eq(get("back"), 0); s:reject("P"); eq(get("back"), 0)
+  s:reject("P", 1003); s:reject("P", 1002); s:reject("P"); eq(get("back"), 1003); s:reject("P", 1004); eq(get("back"), 1004)
+  eq(get("rejected"), 5)
+end)
+it("a request that gets in may be the refused client: it notes how many were refused before it", function()
+  reset(); local s = fresh(); eq(get("came1"), 0); s:reject("P", 1003); s:take("P", 0); eq(get("came1"), 0, "nobody got in")
+  s:take("P", 5); eq(get("came1"), 1); s:reject("P", 1004); s:reject("P"); eq(get("came1"), 1); s:take("P", 5); eq(get("came1"), 3)
+end)
+it("a refusal while another worker takes a slot counts, and an admission after it too, whatever the step", function()
+  local P, step, at, act = { id = "P", scope = "cluster", limit = 9, fallback_limit = 0 }, nil, nil, nil
+  local slow = setmetatable({}, { __index = function(_, name) return function(_, ...)
+    step = step + 1; if step == at then act() end
+    return d[name](d, ...)
+  end end })
+  local function run(n, other)  -- the report 2.5 s after a take during which, at step n, the other worker did something
+    reset(); local s, s2 = fresh(), fresh("w2", 22); s:reject("P", 999)
+    s.d, step, at, act = slow, 0, n, function() other(s2) end; eq(s:take("P", 5), "ok"); s.d = d
+    if step < n then other(s2) end
+    lease.report(d, P, 1000); return lease.report(d, P, 1002.5), step < n
+  end
+  local n, needs, last = 0, 0, false
+  repeat
+    n = n + 1; local r; r, last = run(n, function(s) s:reject("P", 1003) end)
+    eq(math.max(r.need, r.demand), 2, "refused at step " .. n); if r.need == 2 then needs = needs + 1 end
+    r = run(n, function(s) s:reject("P", 1003); eq(s:take("P", 5), "ok"); s:release("P", "in", 1000, 1000, 200) end)
+    eq(r.need, 1, "refused and another one let in at step " .. n); eq(r.demand, 2)
+  until last
+  eq(needs > 1, true, "a refusal after the last read is still need")
+end)
 it("reject feeds demand and the public counter", function()
   reset(); local s = fresh(); s:reject("P"); eq(get("rej"), 1); eq(get("rejected"), 1)
 end)
@@ -69,7 +100,7 @@ end)
 it("removed pool is deleted only when idle and 60 s old", function()
   reset(); local s = fresh(); s:take("P", 1); s:retire("P")
   now = 1100; eq(s:drop_if_idle("P"), false)
-  s:release("P", "in", 1000, 1100, 200); eq(s:drop_if_idle("P"), true); eq(get("in"), nil)
+  s:release("P", "in", 1000, 1100, 200); eq(s:drop_if_idle("P"), true); eq(get("in"), nil); eq(get("came1"), nil); eq(get("peak1"), nil)
   s:ensure("P"); s:retire("P"); now = 1159; eq(s:drop_if_idle("P"), false); now = 1161; eq(s:drop_if_idle("P"), true)
 end)
 it("ensure creates the counters that lease only increments", function()

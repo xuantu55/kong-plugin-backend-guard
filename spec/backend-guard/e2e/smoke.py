@@ -61,6 +61,19 @@ def cluster():
         eq(x.problems(4), [], "problems"); eq(x.peak(), 4, "all four slots are used")
 
 
+def comes_back():
+    """One slot is free. A client that is refused and does what Retry-After says gets it, also when each node is busy."""
+    with Rig() as r:
+        r.redis()
+        for k in ("k1", "k2"):
+            r.kong(k, r.config({**SHARED, "limit": 8}))
+        time.sleep(4)
+        long = [(0.8 * i, 14000 - 800 * i, f"k{i % 2 + 1}") for i in range(7)]  # 4 on k1, 3 on k2
+        x = r.load(long + [(8, 50, "k2"), (10, 50, "k2")])
+        status = [x.client[f"r1-{i}"][2] for i in range(9)]
+        eq(status[:7], [200] * 7, "the long requests"); eq(status[7:], [429, 200], "the client"); eq(x.problems(8), [], "problems")
+
+
 def redis_down():
     with Rig() as r:
         for k in ("k1", "k2"):
@@ -97,7 +110,7 @@ def metric():
         eq(m.get('lease{pool="pay"}'), 2, "lease"); eq("dict_free_bytes" in m, True, "dict_free_bytes")
 
 
-CASES = {f.__name__: f for f in (node, hold, cluster, redis_down, dry_run, no_dict, metric)}
+CASES = {f.__name__: f for f in (node, hold, cluster, comes_back, redis_down, dry_run, no_dict, metric)}
 
 
 def one(name):

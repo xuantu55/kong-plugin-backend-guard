@@ -2,6 +2,7 @@
 -- usage: model_spec.lua <redis host> <seed> <sequences>
 local T = require "t"
 local lease = require "kong.plugins.backend-guard.lease"
+local slots = require "kong.plugins.backend-guard.slots"
 local script = require "kong.plugins.backend-guard.script"
 local host, seed, sequences = arg[1], tonumber(arg[2]), tonumber(arg[3])
 local CLOCK = "local t = redis.call('TIME')\nlocal now = t[1] * 1000 + math.floor(t[2] / 1000)\n"
@@ -150,6 +151,56 @@ local function healthy(no)
 end
 T.it(("seed %d: %d healthy sequences"):format(seed, sequences), function()
   for i = 1, sequences do local ok, e = pcall(healthy, i); if not ok then error("sequence " .. i .. ": " .. e) end end
+end)
+
+-- hold_timeout 0: some slots are free, fewer than there are nodes, and one client asks again each time it was told
+-- to (Retry-After 1 to 2 s). It must get in the second time, whatever the others hold, and nobody goes over the limit.
+local function comes_back(no)
+  d:flush_all(); d:flush_expired(); d:set("wk:n", 1)
+  local key, now, count, nodes, busy = ("b:{bg0}:%d:%d"):format(seed, no), 1.8e9, rnd(2, 12), {}, 0
+  for i = 1, count do
+    local n = { id = "n" .. i, scope = "cluster", fallback_limit = 0, runs = rnd(0, 30), at = now + rnd() * 0.1 }
+    for _, k in ipairs({ "in", "wait", "peak1", "rej", "busy_ms", "busy_n", "seq", "lease", "ok_at", "base", "back" }) do d:set(n.id .. ":" .. k, 0) end
+    d:set(n.id .. ":since", now); d:set(n.id .. ":svc", rnd(5, 900)); nodes[i], busy = n, busy + n.runs
+  end
+  local N = busy + rnd(1, count - 1); for _, n in ipairs(nodes) do n.limit = N end
+  local me, tries, ask = nodes[rnd(count)], 0, now + 8
+  local S = slots.new(d, "w", 1, function() return now end); assert(S:register())
+  for _, n in ipairs(nodes) do assert(S:ensure(n.id)) end
+  while tries < 2 do
+    now = now + 0.01
+    for _, n in ipairs(nodes) do
+      local k, sent = n.id .. ":", d:get(n.id .. ":sent_at") or 0
+      if now >= n.at then  -- the loop of sync.lua
+        n.at = now + 0.1
+        if now - sent >= 0.5 or (d:get(k .. "dirty") and now - sent >= 0.099) then
+          local r = lease.report(d, n, now)
+          lease.apply(d, n, assert(red:evalsha(sha, 1, key, n.id, N, 0, r.held, r.need, r.demand, r.seq, ("%.0f"):format(now * 1000))), now, r)
+          d:set(k .. "in", math.min(n.runs, lease.effective(d, n, now)))
+          if d:get(k .. "in") < n.runs then d:incr(k .. "rej", 1); d:set(k .. "dirty", 1) end
+        end
+      end
+    end
+    local sum = 0; for _, n in ipairs(nodes) do sum = sum + d:get(n.id .. ":in") end
+    assert(sum <= N, "over the limit")
+    if now >= ask then
+      assert(sum == busy, "the long requests are not all in"); tries = tries + 1
+      if me.runs + 1 <= lease.effective(d, me, now) then break end
+      assert(tries < 2, ("%d nodes, %d of %d in use, %d of them here: refused again"):format(count, busy, N, me.runs))
+      S:reject(me.id, now + 3); d:set(me.id .. ":dirty", 1); ask = now + 1 + rnd()
+      -- Others may have used one slot more until just now, or a client that they refused may have come back and be
+      -- done. Nobody asks there any more, so neither may keep the slot.
+      for _, n in ipairs(nodes) do
+        local x = n == me and 1 or rnd()
+        if x < 0.3 then d:set(n.id .. ":demand", math.min(N, n.runs + 1))
+        elseif x < 0.6 then S:reject(n.id, now + 3); assert(S:take(n.id, N + 1) == "ok"); S:release(n.id, "in", now, now) end
+      end
+    end
+  end
+  red:del(key)
+end
+T.it(("seed %d: %d times a refused client comes back"):format(seed, sequences / 3), function()
+  for i = 1, sequences / 3 do local ok, e = pcall(comes_back, i); if not ok then error("sequence " .. i .. ": " .. e) end end
 end)
 
 T.it(("seed %d: %d sequences"):format(seed, sequences), function()

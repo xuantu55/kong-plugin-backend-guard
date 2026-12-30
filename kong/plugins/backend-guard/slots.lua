@@ -8,14 +8,17 @@ M.__index = M
 local BOOKS = { "in", "wait", "over" }
 -- Created by ensure. Later writes keep the type and size, so they work in a full dict.
 -- ok_at 0: never synced. retired 0: in use. going 0: not being removed.
+-- back: until when a refused client may come back (lease.lua). 0: nobody is expected.
 -- seq is the last one: without it there is no report, so a pool that is only half there never syncs.
 local COUNTERS = { "in", "wait", "over", "base", "rej", "rejected", "would_reject",
-                   "aborted", "reclaimed", "recovery", "busy_ms", "busy_n", "lease", "ok_at", "seq" }
+                   "aborted", "reclaimed", "recovery", "busy_ms", "busy_n", "back", "lease", "ok_at", "seq" }
 -- What a removal deletes; "since" goes last. "going" and "retired" stay for good, like the entry in
 -- the list, so no worker can meet a pool of which one of the three is missing or just being deleted.
+-- <pool>:came<i>: what "rejected" was when that worker last let a request in. If one of them
+-- is still equal to "rejected", a request got in after the last refusal (lease.lua).
 -- <pool>:peak<i>: the highest count that the worker at place i of the list saw. One writer per key:
 -- two workers that share a key could overwrite the higher value with the lower one.
-local ALL = { "seq", "in", "wait", "over", "base", "rej", "busy_ms", "busy_n", "lease", "demand",
+local ALL = { "seq", "in", "wait", "over", "base", "rej", "busy_ms", "busy_n", "back", "lease", "demand",
               "ok_at", "failed", "dirty", "sent_at", "svc", "nodes", "rejected",
               "would_reject", "aborted", "reclaimed", "recovery" }
 local RETIRED_FOR = 60  -- s out of the config before the keys are removed
@@ -161,6 +164,8 @@ function M:ensure(id, h, shard)
     ok, err = create(d, book(self, id, name), 0)
     if not ok then return nil, err end
   end
+  ok, err = create(d, id .. ":came" .. self.place, 0)
+  if not ok then return nil, err end
   return create(d, id .. ":peak" .. self.place, 0)
 end
 
@@ -185,6 +190,9 @@ function M:take(id, lease)
   local pkey = id .. ":peak" .. self.place
   local peak = d:get(pkey)
   if peak and v > peak then d:replace(pkey, v) end
+  local ckey = id .. ":came" .. self.place
+  local refused = d:get(id .. ":rejected")
+  if refused and refused ~= d:get(ckey) then d:replace(ckey, refused) end
   return "ok"
 end
 
@@ -214,7 +222,9 @@ function M:over(id)
   self.d:incr(id .. ":would_reject", 1)
 end
 
-function M:reject(id)
+-- back: the time by which the client has asked again, if a slot should be kept for it until then.
+function M:reject(id, back)
+  if back and back > (self.d:get(id .. ":back") or 0) then self.d:replace(id .. ":back", back) end
   self.d:incr(id .. ":rej", 1)
   self.d:incr(id .. ":rejected", 1)
 end
@@ -307,7 +317,7 @@ function M:drop_if_idle(id)
       local token = parse(entry)
       for _, name in ipairs(BOOKS) do d:delete(id .. ":" .. token .. ":" .. name) end
     end)
-    for i = 1, d:get("wk:n") or 0 do d:delete(id .. ":peak" .. i) end
+    for i = 1, d:get("wk:n") or 0 do d:delete(id .. ":peak" .. i); d:delete(id .. ":came" .. i) end
     d:delete(id .. ":since")
   end
   d:replace(going, 0)

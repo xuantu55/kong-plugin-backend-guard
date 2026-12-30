@@ -44,6 +44,31 @@ end)
 it("demand is capped at limit and small demand becomes 0", function()
   reset(with({ rej = 500 })); eq(lease.report(d, P, 200).demand, 10); eq(lease.report(d, P, 212).demand, 0)
 end)
+it("one slot stays asked for until the refused client is back", function()
+  for _, svc in ipairs({ 20, 9000 }) do for _, busy in ipairs({ 0, 3, 9 }) do
+    reset(with({ ["in"] = busy, rej = 1, svc = svc, back = 203, rejected = 5, came1 = 3, came2 = 4 }))
+    for i = 0, 29 do eq(lease.report(d, P, 200 + i / 10).need, busy + 1, busy .. " in use, after " .. i / 10 .. " s") end
+    eq(lease.report(d, P, 203.1).need, busy, "nothing is left of it afterwards")
+  end end
+  reset(with({ ["in"] = 10, back = 203, rejected = 1 })); eq(lease.report(d, P, 200).need, 10)  -- never more than the limit
+  reset(with({ ["in"] = 3, wait = 2, back = 203, rejected = 1 })); eq(lease.report(d, P, 200).need, 5)  -- the slot of one that waits will do
+end)
+it("once a request got in, the slot for a refused client is only demand, behind the need of other nodes", function()
+  reset(with({ ["in"] = 3, back = 203, rejected = 5, came1 = 5, came2 = 2 }))
+  for i = 0, 29 do local r = lease.report(d, P, 200 + i / 10); eq(r.need, 3); eq(r.demand, 4, "after " .. i / 10 .. " s") end
+  eq(lease.report(d, P, 203.1).demand, 3, "nothing is left of it afterwards")
+  reset(with({ ["in"] = 10, back = 203, rejected = 5, came1 = 5, came2 = 2 })); eq(lease.report(d, P, 200).demand, 10)  -- never more than the limit
+end)
+it("a request that gets in while the report is made does not make it ask for two", function()
+  local slots = require "kong.plugins.backend-guard.slots"
+  local at, n = 0, nil; repeat
+    at, n = at + 1, 0; d:flush_all(); d:flush_expired()
+    local s = slots.new(d, "w", 1, function() return 200 end); assert(s:ensure("P")); s:reject("P", 203); lease.report(d, P, 200)
+    local spy = setmetatable({}, { __index = function(_, k) return function(_, ...)
+      n = n + 1; if n == at then assert(s:take("P", 5) == "ok") end; return d[k](d, ...) end end })
+    local r = lease.report(spy, P, 200.5); eq(r.need <= 1, true, "need " .. r.need .. ", let in at step " .. at)
+  until n < at
+end)
 it("held is what is really running when that is above the lease", function()
   reset(with({ lease = 2, ["in"] = 5, ok_at = 100 })); eq(lease.report(d, P, 200).held, 5)
 end)

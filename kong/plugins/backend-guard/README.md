@@ -12,7 +12,7 @@ Kong plugin that keeps concurrent requests Kong sends to a backend near a config
 
 ## Install
 
-1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.2-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/backend-guard/`; it holds all the Lua code of the plugin.
+1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.3-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/backend-guard/`; it holds all the Lua code of the plugin.
 2. Enable it:
 
    ```bash
@@ -122,6 +122,21 @@ Not on consumers. **Protocols:** `http`, `https` only.
 Short local wait for a slot (seconds). `0` rejects immediately when full. Cluster scope must set this field explicitly.
 
 A longer wait lets a slot move to the node that needs it; it also keeps the client waiting longer before a 429. Start with `1` for cluster scope and keep `limit` at **4 × the number of Kong nodes** or more.
+
+**Below `1` in cluster scope**, a 429 can come while there is a free slot in the cluster: the slot reaches the node only after the client was refused. The node therefore keeps asking Redis for one slot more than it uses, until 2 × `retry_after` + 1 s after its last 429, so that a client that waits as long as `Retry-After` says finds the slot. Clients that compete for the last free slots may need a few more tries. Each node keeps at most one such slot, and once a request got in there, nodes that need the slot go first. It stays unused if the client never comes back, so keep `retry_after` short, or set `hold_timeout: 1`, where a waiting request gets the slot itself.
+
+This helps only a client that returns to **the Kong node that refused it**. Behind a load balancer that spreads the requests, the next try can reach a node without a free slot and be refused again. Use `hold_timeout: 1` there. **Simulated, not measured** (a model with one client, `hold_timeout: 0`, `retry_after: 1`, long requests in the other slots, each try on a random node, 300 runs per row):
+
+| Kong nodes | Slots in use | In at the second try | In within 10 tries | Still refused after 40 s |
+| --- | --- | --- | --- | --- |
+| 2 | 7 of 8 | 44% | 100% | 0% |
+| 3 | 9 of 10 | 32% | 97% | 0% |
+| 12 | 36 of 37 | 8% | 59% | 15% |
+| 12 | 36 of 42 | 8% | 61% | 13% |
+
+In the same model the client is in at the second try in every run when it returns to the same node, and at the first try in every run with `hold_timeout: 1`.
+
+**Measured** cost of keeping one slot for a refused client, against 0.1.2, which did not: 4 Kong nodes, `limit: 50`, `hold_timeout: 0`, 300 requests/s of 200 ms each (more than `limit` allows), clients that never retry, 24 runs per version. 29.30% of the requests were rejected instead of 28.75%, and all 50 slots were in use at some moment in 93.2% of the 5 s windows instead of 99.0%. In-flight requests never went over `limit`.
 
 **Measured** on a test rig: 12 Kong nodes, `hold_timeout: 1`, default `hold_max`, load at about 70% of `limit`, 3 runs of 40 s per cell. Each cell is the share of requests rejected (lowest to highest run). *Even* spreads the load equally; *skewed* sends one node 6 times the load of the others. In-flight requests never went over `limit`.
 

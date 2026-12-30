@@ -18,8 +18,9 @@ local METRIC_EVERY = 1
 local RECLAIM_EVERY = 5
 local STALE_AFTER = 3
 local JOBS_WAIT = 5      -- s an exiting worker waits for its batches in flight
+local HOLD_ENOUGH = 1    -- s of waiting in which a free slot gets here from any node
 
-local Guard = { PRIORITY = 880, VERSION = "0.1.2" }
+local Guard = { PRIORITY = 880, VERSION = "0.1.3" }
 
 -- State of this worker.
 local W = { bad = {}, at = {} }
@@ -290,7 +291,8 @@ local function admit(conf, pool)
     end
   end
 
-  s:reject(id)
+  -- Retry-After is at most 2 x retry_after (response.lua); 1 s more for the way back.
+  s:reject(id, hold < HOLD_ENOUGH and ngx.now() + 2 * (present(conf.retry_after) or 1) + 1 or nil)
   return "busy"
 end
 
