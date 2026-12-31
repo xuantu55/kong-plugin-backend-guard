@@ -12,7 +12,7 @@ Kong plugin that keeps concurrent requests Kong sends to a backend near a config
 
 ## Install
 
-1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.3-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/backend-guard/`; it holds all the Lua code of the plugin.
+1. Add the plugin to Kong (3.5 or later). Run `luarocks install kong-plugin-backend-guard`, or `luarocks make kong-plugin-backend-guard-0.1.4-1.rockspec` from a checkout of this repository. Both download `kong-redis-cluster`, which needs `curl` or `wget`; use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/backend-guard/`; it holds all the Lua code of the plugin.
 2. Enable it:
 
    ```bash
@@ -26,7 +26,7 @@ Kong plugin that keeps concurrent requests Kong sends to a backend near a config
    a 50m; lua_shared_dict kong_backend_guard 10m
    ```
 
-3. **Redis Cluster mode** needs the Lua library **kong-redis-cluster**, version **1.8.0**. Standalone and Sentinel mode need no extra library.
+3. **Redis Cluster mode** needs the Lua library **kong-redis-cluster**, version **1.8.0**. Standalone and Sentinel mode need no extra library. Without it Kong still starts, but nodes cannot share the limit: each one uses `fallback_limit`, or its last lease if it had synced before and that is higher, up to `limit`. For the first 3 s after its last sync a node keeps that lease, also when it is lower than `fallback_limit`. The log then has an error that names the missing library, for each pool every 10 minutes, and `kong_backend_guard_sync_age_seconds` keeps growing. Set an alert on that metric.
 
 **Shared dict size:** about `pools × (30 + 8 × worker_processes) + (1 + 16 × Redis servers) × worker_processes` keys at ~150 bytes each. Example: 500 pools × 16 workers → ~12 MB; use at least **16m**. A pool that left the config gives its keys back after 60 s, except three small ones (about 450 bytes) that stay until Kong restarts; a reload keeps them.
 
@@ -112,7 +112,7 @@ services:
 | `redis.ssl` | boolean | `false` | TLS to Redis. In `sentinel` mode for the sentinels and Redis alike, with the same `ssl_verify` and `server_name`. |
 | `redis.ssl_verify` | boolean | `true` | Verify server certificate. |
 | `redis.server_name` | string | none | TLS SNI. |
-| `redis.timeout` | integer | `500` | Connect/send/read timeout (ms), 50–1000. |
+| `redis.timeout` | integer | `500` | Connect/send/read timeout (ms), 50–1000. The DNS lookup of the host name comes before that and has the timeouts of Kong's DNS client. |
 | `redis.key_prefix` | string | `backend-guard` | Key prefix; use **different** prefixes if two Kong fleets share one Redis. |
 
 Not on consumers. **Protocols:** `http`, `https` only.
@@ -205,7 +205,7 @@ Start with **`limit ÷ maximum Kong nodes`** (rounded down). It is the number of
 |-----------|----------|----------------|
 | Redis healthy | Normal lease | **0** (new grants follow limit) |
 | Redis unreachable | Nodes keep their last lease. After **3 s** without a sync, each node may use at least `fallback_limit` | For each node whose lease is below `fallback_limit`: the difference |
-| Node just started | **429** until the first answer from Redis: it asks within about **0.5 s**. With no answer after **3 s**, or after an error, the row below applies. Send it traffic only after that, or set `hold_timeout` | **0** |
+| Node just started | **429** until the first answer from Redis: it asks within about **0.5 s**, plus the DNS lookup of the Redis host. With no answer after **3 s**, or after an error, the row below applies. Send it traffic only after that, or set `hold_timeout` | **0** |
 | New node while Redis down | Local `fallback_limit` only | **`fallback_limit`** per new node |
 | A live node loses Redis for more than **5 s** while other nodes keep it | Redis gives its share to the other nodes | The leases of the cut-off nodes, until they reconnect and the extra requests end |
 | Redis loses its data | For **2 s** nodes report what they hold | The share of a node that reports only after those 2 s, plus `fallback_limit` for each new node |
@@ -242,6 +242,23 @@ Header **`Retry-After`** is set (ceil of delay). Body `after_seconds` is random 
 `proxy_ignore_client_abort on` (an Nginx setting) makes Kong keep the request, and its slot, until the backend answers. The price: it applies to the whole gateway, so every abandoned request on every route runs to the end.
 
 **WebSocket** and **SSE** hold a slot for the whole connection. The **rate-limiting** plugin runs before this one, so a request that gets a 429 here has already used rate-limiting quota.
+
+## Slow clients
+
+**A client that sends its request slowly** holds no slot in the meantime. The plugin takes the slot when Kong has the whole body, because Nginx passes the request on only then. What follows from this:
+
+- A client that will get a 429 sends its whole body first, also with `Expect: 100-continue`.
+- `hold_timeout` starts when the body is complete.
+- A plugin that runs after this one and reads the body as a stream, with `ngx.req.socket()` or `lua-resty-upload`, gets the error `request body already exists`. Set `request_buffering: false` on such a route. Plugins that use `kong.request.get_body()`, `kong.request.get_raw_body()` or `ngx.req.read_body()` work as before. No plugin bundled with Kong 3.9.5 calls `ngx.req.socket()`.
+- On a route with **`request_buffering: false`**, and for **gRPC**, the backend gets the body as it arrives, so the request holds a slot from the start. A slow client then holds one too.
+
+**A client that reads the answer slowly** holds its slot until it has the whole answer, even if the backend finished long ago. Kong cannot give the slot back earlier. A few such clients can use up a small `limit`, by accident or on purpose:
+
+- Expect this where answers are large and clients are on slow networks. Choose `limit` with room for them, and look at `kong_backend_guard_would_reject_total` with `enforce: false` before you enforce.
+- The Nginx setting `send_timeout` (60 s by default) drops a client that takes nothing for that long, and so frees its slot. In Kong, set `nginx_proxy_send_timeout`; it applies to the whole gateway. A client that keeps reading a little can stay.
+- A proxy or CDN in front of Kong that takes the answer at full speed avoids the problem.
+
+After a request with a body and `Connection: close`, the slot is held until the client closes the connection or Nginx stops waiting for that: by default after 5 s without data (`lingering_timeout`), 30 s in all (`lingering_time`).
 
 ## Redis
 
@@ -309,6 +326,7 @@ Enable Kong’s **prometheus** plugin. Names are exported as `kong_backend_guard
 
 ## Known limits
 
+- A client that **reads the answer slowly** holds its slot until the end; see [Slow clients](#slow-clients).
 - If a worker is killed with **SIGKILL (-9)**, its slots stay taken until they are reclaimed, 5 to 10 s later.
 - If another process **reuses the PID** of a killed worker, Kong tells the two apart by their start time in `/proc`. Where `/proc` cannot be read, the slots stay taken until that process exits.
 - If a worker process **stands still for more than 5 s** (for example a stopped process or a paused VM) in the middle of deleting the keys of a pool that left the config 60 s ago, and that same pool **comes back** into the config during that pause, the worker deletes the keys of a live pool when it goes on. Requests of that pool then get 503 until the next config change, and requests that were in flight at that moment are no longer counted, so the pool can go over `limit` until they end.

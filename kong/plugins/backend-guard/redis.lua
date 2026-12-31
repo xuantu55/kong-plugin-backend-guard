@@ -288,10 +288,19 @@ local function client_id(conf, lane)
   return hash .. ":" .. tostring(lane or 1), hash
 end
 
+-- The one library that Kong does not bring along. A failed load is not kept: the next call tries again.
+local function cluster_library()
+  local ok, lib = pcall(require, "resty.rediscluster")
+  if ok then return lib end
+  return nil, "cannot load resty.rediscluster (install the rock kong-redis-cluster): " .. tostring(lib):match("[^\n]*")
+end
+
 local function cluster_client(conf, lane)
   local id, hash = client_id(conf, lane)
   local cli = clients[id]
   if cli then return cli end
+  local rc, missing = cluster_library()
+  if not rc then return nil, missing end
 
   local serv_list = {}
   local nodes, skip = conf.cluster_nodes or {}, failed[id] or 0
@@ -301,7 +310,6 @@ local function cluster_client(conf, lane)
   end
   local t = conf.timeout or 500
   -- rediscluster.new mutates its config: build a fresh one each time.
-  local rc = require "resty.rediscluster"
   local c, err = rc:new({
     name = hash,
     serv_list = serv_list,
@@ -338,6 +346,13 @@ local function cluster(conf, script, sha, calls, lane)
   if out and not err then return out end
   next_node(conf, lane)  -- drops the client and its half-built pipeline
   return out, err
+end
+
+-- Why no batch can ever work with this config, in one line, or nil.
+function _M.unusable(conf)
+  if conf.mode ~= "cluster" then return nil end
+  local _, missing = cluster_library()
+  return missing
 end
 
 -- calls[i] = { key = , args = }. Returns { { ok = reply } | { err = msg } } in

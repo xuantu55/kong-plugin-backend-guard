@@ -4,6 +4,32 @@ All notable changes to the backend-guard plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.4] - 2026-12-31
+
+### Fixed
+
+- A client that sent its request body slowly held a slot while the backend had
+  nothing to do, so a few of them could use up a small `limit`. A request now
+  takes its slot when Kong has the whole body.
+- `redis.mode: cluster` without the `kong-redis-cluster` library: the log now
+  has an error that names the pool, the missing library and what the node does
+  instead.
+
+### Changed
+
+- A client that gets a 429 now sends its whole body first, and `hold_timeout`
+  starts when the body is complete. Routes with `request_buffering: false` and
+  gRPC work as before: the slot is taken before the body.
+- A plugin that runs later and reads the body with `ngx.req.socket()` needs
+  `request_buffering: false` on its route.
+
+### Documentation
+
+- New README section "Slow clients". It also has a limit that was there before:
+  a client that reads the answer slowly holds its slot until the end.
+- `redis.timeout` does not cover the DNS lookup of the Redis host. While that is
+  slow, a new node counts as a node without Redis.
+
 ## [0.1.3] - 2026-12-30
 
 ### Fixed
@@ -50,6 +76,7 @@ First release: limits the number of requests in flight to a backend, on one
 Kong node or across a cluster through Redis (standalone, Sentinel or Redis
 Cluster).
 
+[0.1.4]: https://github.com/xuantu55/kong-plugin-backend-guard/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/xuantu55/kong-plugin-backend-guard/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/xuantu55/kong-plugin-backend-guard/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/xuantu55/kong-plugin-backend-guard/compare/v0.1.0...v0.1.1

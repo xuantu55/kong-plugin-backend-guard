@@ -28,7 +28,7 @@ luarocks install kong-plugin-backend-guard
 Or, from a checkout of this repository:
 
 ```sh
-luarocks make kong-plugin-backend-guard-0.1.3-1.rockspec
+luarocks make kong-plugin-backend-guard-0.1.4-1.rockspec
 ```
 
 Both also install `kong-redis-cluster` 1.8.0 from luarocks.org. The official Kong images have

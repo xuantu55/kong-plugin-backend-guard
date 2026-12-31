@@ -20,7 +20,7 @@ local STALE_AFTER = 3
 local JOBS_WAIT = 5      -- s an exiting worker waits for its batches in flight
 local HOLD_ENOUGH = 1    -- s of waiting in which a free slot gets here from any node
 
-local Guard = { PRIORITY = 880, VERSION = "0.1.3" }
+local Guard = { PRIORITY = 880, VERSION = "0.1.4" }
 
 -- State of this worker.
 local W = { bad = {}, at = {} }
@@ -55,11 +55,13 @@ local function part(name, fn, ...)
   if not ok then ngx.log(ngx.ERR, "backend-guard ", name, ": ", tostring(err)) end
 end
 
-local function warn_once(pool, name, ...)
+local function log_once(level, pool, name, ...)
   if W.dict:safe_add(pool.id .. ":warn_" .. name, 1, WARN_TTL) then
-    ngx.log(ngx.WARN, "backend-guard: pool ", pool.label, " ", ...)
+    ngx.log(level, "backend-guard: pool ", pool.label, " ", ...)
   end
 end
+
+local function warn_once(...) log_once(ngx.WARN, ...) end
 
 local function warnings(now)
   local d = W.dict
@@ -75,6 +77,11 @@ local function warnings(now)
       local at = lease.ok_at(d, p.id) or d:get(p.id .. ":since")
       if at and now - at > STALE_AFTER then
         warn_once(p, "stale", "has not synced with Redis for over ", STALE_AFTER, " s")
+      end
+      local why = redis.unusable(p.redis)
+      if why then
+        log_once(ngx.ERR, p, "library", "cannot sync with Redis, so within ", STALE_AFTER,
+          " s this node uses fallback_limit, or its last lease if that is higher, up to limit: ", why)
       end
     end
   end
@@ -205,6 +212,8 @@ function Guard:configure(configs)
   local old = W.pools
   local new = pools_mod.build(configs)
   W.pools = new
+  W.confs = {}
+  for _, c in ipairs(configs or {}) do W.confs[c.__plugin_id] = c end
   W.bad = {}
 
   local keep = {}
@@ -296,10 +305,33 @@ local function admit(conf, pool)
   return "busy"
 end
 
+-- Does nginx keep the request from the backend until it has the whole body? Not with request_buffering
+-- off, and never for gRPC, where the client may wait for an answer before it sends the rest.
+local function waits_for_body()
+  local route = kong.router.get_route()
+  return not (route and route.request_buffering == false) and ngx.var.kong_proxy_mode ~= "grpc"
+end
+
+-- The pool of this plugin if it can count, else nil.
+local function usable_pool(conf)
+  local pool = W.dict and W.pools and W.pools.by_plugin[conf.__plugin_id]
+  if pool and not W.bad[pool.id] then return pool end
+end
+
 function Guard:access(conf)
-  local pool = W.pools and W.pools.by_plugin[conf.__plugin_id]
+  local pool = usable_pool(conf)
+  if pool and waits_for_body() then
+    -- Before the slot, or a client that sends slowly holds one while the backend has nothing to do.
+    -- pcall: if OpenResty cannot read the body here, the request takes its slot now.
+    pcall(ngx.req.read_body)
+    -- That can take minutes. From here on the request follows the config of now.
+    conf = W.confs[conf.__plugin_id]
+    if not conf then return end  -- the plugin is gone
+    pool = usable_pool(conf)
+  end
+
   local res = "unavailable"
-  if W.dict and pool and not W.bad[pool.id] then
+  if pool then
     local ok, r = pcall(admit, conf, pool)
     if ok then
       res = r

@@ -30,6 +30,7 @@ class Rig:
         self.id = "bgr" + uuid.uuid4().hex[:8]
         self.dir = pathlib.Path.home() / ".cache/backend-guard-rig" / self.id
         self.kongs = {}
+        self.redis_ip = None
         self.runs = 0
 
     def __enter__(self):
@@ -37,9 +38,13 @@ class Rig:
         sh("docker", "network", "create", self.id)
         self.log_dir("backend")
         self.run("backend", KONG, "nginx", "-p", "/tmp", "-c", "/w/spec/backend-guard/e2e/backend.conf", "-g", "daemon off;")
-        # By address: the first DNS lookup of a new Kong takes about 0.2 s and would look like load.
-        self.backend_ip = sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"{self.id}-backend")
+        self.backend_ip = self.address("backend")
         return self
+
+    def address(self, name):
+        """For the config of Kong. It asks DNS for SRV first, with each search domain of this machine: that takes 0.2 s
+        at best and was seen to take 7 s, in which a new node has no Redis and goes on with fallback_limit."""
+        return sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", f"{self.id}-{name}")
 
     def __exit__(self, kind, *_):
         ids = sh("docker", "ps", "-aq", "--filter", f"label=rig={self.id}").split()
@@ -78,6 +83,7 @@ class Rig:
         self.run(name, "redis:7.2", "redis-server", "--save", "", *extra)
         for _ in range(100):
             if self.exec(name, "redis-cli", "ping", check=False):
+                self.redis_ip = self.address(name)
                 return
             time.sleep(0.1)
         raise RuntimeError("redis did not start")
@@ -85,6 +91,8 @@ class Rig:
     def config(self, guard, service={}, plugins=()):
         p = [{"name": "pre-function", "config": {"log": [END]}}, {"name": "post-function", "config": {"access": [START]}}, *plugins]
         if guard is not None:
+            if self.redis_ip and guard.get("redis", {}).get("host") == "redis":
+                guard = {**guard, "redis": {**guard["redis"], "host": self.redis_ip}}
             p.append({"name": "backend-guard", "config": guard})
         return {"_format_version": "3.0", "services": [{"name": "s", "url": f"http://{self.backend_ip}:9000", "retries": 0,
                 "routes": [{"name": "r", "paths": ["/"]}], "plugins": p, **service}]}
